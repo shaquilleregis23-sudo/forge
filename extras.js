@@ -7,16 +7,27 @@ const idb = {
   _db: null,
   open() {
     return (this._db ||= new Promise((res, rej) => {
-      const r = indexedDB.open("forge", 1);
-      r.onupgradeneeded = () => r.result.createObjectStore("photos", { keyPath: "id" });
-      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+      const r = indexedDB.open("forge", 2);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        if (!db.objectStoreNames.contains("photos")) db.createObjectStore("photos", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
+      };
+      r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); this._db = null; }; res(r.result); };
+      r.onerror = () => { this._db = null; rej(r.error); };
+      r.onblocked = () => { this._db = null; rej(new Error("blocked")); };
     }));
   },
   async tx(mode, fn) { const db = await this.open(); return new Promise((res, rej) => { const t = db.transaction("photos", mode); const q = fn(t.objectStore("photos")); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); },
   async all() { return ((await this.tx("readonly", (s) => s.getAll())) || []).sort((a, b) => a.t - b.t); },
   put(o) { return this.tx("readwrite", (s) => s.put(o)); },
   del(id) { return this.tx("readwrite", (s) => s.delete(id)); },
+  async kv(mode, fn) { const db = await this.open(); return new Promise((res, rej) => { const t = db.transaction("kv", mode); const q = fn(t.objectStore("kv")); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); },
 };
+// Mirror of the localStorage save, written shortly after each change.
+let mirrorT;
+window.mirrorState = (j) => { clearTimeout(mirrorT); mirrorT = setTimeout(() => idb.kv("readwrite", (s) => s.put(j, "state")).catch(() => {}), 400); };
+window.clearMirror = () => idb.kv("readwrite", (s) => s.delete("state")).catch(() => {});
 function resizeImage(file, max = 1024, q = 0.82) {
   return new Promise((res, rej) => {
     const img = new Image(), url = URL.createObjectURL(file);
@@ -443,4 +454,16 @@ document.addEventListener("change", async (ev) => {
 });
 const exSet = (id) => ((S.exSet ||= {})[id] ||= {});
 
-boot();
+// Start: if localStorage was wiped but the mirror survived, restore it first. Ask Safari to keep our data.
+(async () => {
+  if (!localStorage.getItem(KEY)) {
+    try {
+      // never let a slow or blocked database hold up the app: give it 1.5 s at most
+      const j = await Promise.race([idb.kv("readonly", (s) => s.get("state")), new Promise((r) => setTimeout(r, 1500))]);
+      if (j) { S = Object.assign(blank(), JSON.parse(j)); try { localStorage.setItem(KEY, j); } catch {} }
+    } catch {}
+  } else mirrorState(localStorage.getItem(KEY));
+  boot();
+  navigator.storage?.persist?.().catch(() => {});
+})();
+document.addEventListener("input", (e) => { if (e.target.id === "pf-w") { e.target.classList.remove("bad"); const er = $("#pf-w-err"); if (er) er.textContent = ""; } });

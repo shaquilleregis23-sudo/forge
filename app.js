@@ -58,7 +58,12 @@ const blank = () => ({
 });
 let S;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || "{}")); } catch { S = blank(); }
-const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+// Saved twice: localStorage (fast) plus an IndexedDB mirror (see extras.js) that restores it if Safari ever clears localStorage.
+const save = () => {
+  const j = JSON.stringify(S);
+  try { localStorage.setItem(KEY, j); } catch { toast("Couldn't save. Is this a Private tab?"); }
+  window.mirrorState?.(j);
+};
 
 // ═════════════ Units ═════════════
 const U = () => S.profile?.units || "lb";
@@ -949,9 +954,9 @@ function profileForm(p) {
   return `
     <div class="field"><label>First name</label><input id="pf-name" value="${esc(p.name || "")}" placeholder="What should the coach call you?"></div>
     <div class="field"><label>Sex (for calorie math)</label><div class="seg" id="pf-sex">${[["m", "Male"], ["f", "Female"]].map(([v, l]) => `<button class="${(p.sex || "m") === v ? "on" : ""}" data-a="seg" data-v="${v}">${l}</button>`).join("")}</div></div>
-    <div class="three"><div class="field"><label>Age</label><input id="pf-age" inputmode="numeric" value="${p.age || ""}" placeholder="28"></div><div class="field"><label>Height ft</label><input id="pf-ft" inputmode="numeric" value="${ft}"></div><div class="field"><label>in</label><input id="pf-in" inputmode="numeric" value="${inch}"></div></div>
+    <div class="three"><div class="field"><label>Age</label><input id="pf-age" inputmode="numeric" value="${p.age || ""}" placeholder="e.g. 28"></div><div class="field"><label>Height ft</label><input id="pf-ft" inputmode="numeric" value="${ft}"></div><div class="field"><label>in</label><input id="pf-in" inputmode="numeric" value="${inch}"></div></div>
     <div class="field"><label>Units for lifting & body weight</label><div class="seg" id="pf-units">${["lb", "kg"].map((v) => `<button class="${(p.units || "lb") === v ? "on" : ""}" data-a="seg" data-v="${v}">${v}</button>`).join("")}</div></div>
-    <div class="field"><label>Current body weight (${p.units || "lb"})</label><input id="pf-w" inputmode="decimal" value="${p.weightLb ? fw(p.weightLb) : ""}" placeholder="165"></div>
+    <div class="field"><label>Current body weight (${p.units || "lb"})</label><input id="pf-w" inputmode="decimal" value="${p.weightLb ? fw(p.weightLb) : ""}" placeholder="e.g. 165"><div id="pf-w-err" class="err"></div></div>
     <div class="field"><label>Training days per week</label><div class="seg" id="pf-days">${[3, 4, 5, 6].map((v) => `<button class="${(p.days || 4) === v ? "on" : ""}" data-a="seg" data-v="${v}">${v}</button>`).join("")}</div></div>
     <div class="field"><label>Daily activity</label>${ACT.map((a) => `<button class="opt ${Math.abs((p.activity || 1.55) - a.v) < 0.01 ? "on" : ""}" data-a="opt" data-g="act" data-v="${a.v}"><b>${a.l}</b></button>`).join("")}</div>
     <div class="field"><label>Bulk pace</label>${Object.entries(PACE).map(([k, v]) => `<button class="opt ${(p.pace || "steady") === k ? "on" : ""}" data-a="opt" data-g="pace" data-v="${k}"><b>${v.l}</b><span>${v.d}</span></button>`).join("")}</div>`;
@@ -970,6 +975,7 @@ function readProfile(root) {
 function onboarding() {
   const sh = openSheet("Welcome to FORGE", `
     <div class="hero" style="--c1:#2A1408"><div class="eyebrow">Your bulk starts here</div><h3>Get stronger every week.</h3><p>Log lifts and the coach tells you exactly when to add weight. Calories, protein and water are tuned for gaining.</p></div>
+    ${/iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? `<div class="note" style="margin-bottom:14px"><b>Tip:</b> install first. Tap Share → <b>Add to Home Screen</b>, then set up from the new icon. Safari and the Home Screen app keep separate data.</div>` : ""}
     ${profileForm({})}
     <div class="field"><label>Starter program</label>
       <button class="opt on" data-a="opt" data-g="tpl" data-v="ppl"><b>Push / Pull / Legs</b><span>Classic hypertrophy split · 3–6 days/week</span></button>
@@ -1099,8 +1105,12 @@ const A = {
   seg: (el) => { $$("button", el.parentElement).forEach((b) => b.classList.toggle("on", b === el)); },
   opt: (el) => { $$(`.opt[data-g="${el.dataset.g}"]`, el.closest(".sh-body")).forEach((b) => b.classList.toggle("on", b === el)); },
   finishOnboard: (el) => {
-    const root = el.closest(".sh-body"), p = readProfile(root);
-    if (!p.weightLb || p.weightLb < 60) return toast("Enter your current body weight");
+    const root = el.closest(".sh-body"), p = readProfile(root), w = $("#pf-w", root);
+    if (!p.weightLb || p.weightLb < 60) {
+      w.classList.add("bad"); w.scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => w.focus(), 350);
+      $("#pf-w-err", root).textContent = "Type your body weight here. The grey number is only an example.";
+      return;
+    }
     S.profile = p; S.weights = [{ d: dkey(), lb: p.weightLb }];
     const tpl = $('.opt.on[data-g="tpl"]', root)?.dataset.v;
     if (tpl && tpl !== "none") loadTemplates(tpl);
@@ -1124,7 +1134,7 @@ const A = {
     const blob = new Blob([JSON.stringify({ ...S, ai: { ...S.ai, key: "" } }, null, 1)], { type: "application/json" });
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `forge-backup-${dkey()}.json`; a.click();
   },
-  reset: () => { if (confirm("Erase ALL workouts, food logs and settings? This can't be undone.") && confirm("Really erase everything?")) { localStorage.removeItem(KEY); location.reload(); } },
+  reset: () => { if (confirm("Erase ALL workouts, food logs and settings? This can't be undone.") && confirm("Really erase everything?")) { localStorage.removeItem(KEY); window.clearMirror ? clearMirror().finally(() => location.reload()) : location.reload(); } },
 };
 function reLibControls(mode) {
   if (mode === "pick") { const b = sheetBody(); const html = libControls("pick"); const tmp = document.createElement("div"); tmp.innerHTML = html; $$(".chips", b).forEach((c, i) => c.replaceWith($$(".chips", tmp)[i])); refreshLib("pick"); }

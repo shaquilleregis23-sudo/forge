@@ -350,3 +350,6 @@ details.fix { margin-bottom: 6px; }
 details.fix summary { font-size: 13px; color: var(--dim); font-weight: 600; cursor: pointer; list-style: none; padding: 4px 2px; display: flex; gap: 6px; align-items: center; }
 details.fix summary svg { width: 15px !important; height: 15px !important; display: inline-block; vertical-align: -2px; }
 details.fix summary::-webkit-details-marker { display: none; }
+input.bad { border-color: #FF5A5A !important; box-shadow: 0 0 0 3px rgba(255,90,90,.18); }
+.err { color: #FF7A7A; font-size: 13px; font-weight: 600; margin-top: 6px; }
+.err:empty { display: none; }
